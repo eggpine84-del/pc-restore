@@ -10,7 +10,10 @@ import (
 	"time"
 )
 
-const cmdWaitDelay = 5 * time.Second
+const (
+	cmdWaitDelay        = 5 * time.Second
+	defaultTickInterval = 200 * time.Millisecond
+)
 
 var (
 	// ErrEmptyCommandName은 실행 파일 이름이 비어 있을 때 반환된다.
@@ -21,10 +24,12 @@ var (
 
 // CommandRequest는 외부 Windows CLI 실행 요청 DTO이다.
 type CommandRequest struct {
-	Name    string
-	Args    []string
-	WorkDir string
-	Timeout time.Duration
+	Name         string
+	Args         []string
+	WorkDir      string
+	Timeout      time.Duration
+	OnTick       func(elapsed time.Duration)
+	TickInterval time.Duration
 }
 
 // CommandResult는 외부 Windows CLI 실행 결과 DTO이다.
@@ -32,6 +37,35 @@ type CommandResult struct {
 	ExitCode int
 	Stdout   string
 	Stderr   string
+}
+
+func startCommandTicker(onTick func(time.Duration), interval time.Duration) func() {
+	if onTick == nil {
+		return func() {}
+	}
+	if interval <= 0 {
+		interval = defaultTickInterval
+	}
+	start := time.Now()
+	done := make(chan struct{})
+	exited := make(chan struct{})
+	ticker := time.NewTicker(interval)
+	go func() {
+		defer close(exited)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				onTick(time.Since(start))
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-exited
+	}
 }
 
 // RunCommand는 반드시 타임아웃 컨텍스트와 함께 외부 CLI를 실행해 결과를 반환한다.
@@ -55,7 +89,9 @@ func RunCommand(ctx context.Context, req CommandRequest) (CommandResult, error) 
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
+	stopTick := startCommandTicker(req.OnTick, req.TickInterval)
 	err := cmd.Run()
+	stopTick()
 	if err == nil {
 		return CommandResult{ExitCode: 0, Stdout: stdout.String(), Stderr: stderr.String()}, nil
 	}

@@ -19,6 +19,7 @@ type DirSyncRequest struct {
 	SkipIfSame bool
 	Now        time.Time
 	Exclude    func(relPath string, isDir bool) bool
+	OnProgress func(relPath string, sizeBytes int64)
 }
 
 func isExcludedRel(fn func(string, bool) bool, rel string, isDir bool) bool {
@@ -98,6 +99,23 @@ func walkSourceFiles(rootDir string, h walkHandlers) error {
 	})
 }
 
+// CountDirStats는 심볼릭 링크와 제외 경로를 건너뛰며 디렉터리의 파일 수와 총 바이트를 집계한다.
+func CountDirStats(rootDir string, exclude func(relPath string, isDir bool) bool) (core.DirStats, error) {
+	var stats core.DirStats
+	err := walkSourceFiles(rootDir, walkHandlers{
+		exclude: exclude,
+		visit: func(_ string, _ string, info fs.FileInfo) error {
+			stats.FileCount++
+			stats.TotalBytes += info.Size()
+			return nil
+		},
+	})
+	if err != nil {
+		return core.DirStats{}, fmt.Errorf("디렉터리 통계 집계 실패(%s): %w", rootDir, err)
+	}
+	return stats, nil
+}
+
 // CalcDirSize는 심볼릭 링크와 제외 경로를 건너뛰며 디렉터리 총 용량(바이트)을 계산한다.
 func CalcDirSize(rootDir string, exclude func(relPath string, isDir bool) bool) (int64, error) {
 	var total int64
@@ -114,6 +132,12 @@ func CalcDirSize(rootDir string, exclude func(relPath string, isDir bool) bool) 
 	return total, nil
 }
 
+func notifyProgress(fn func(string, int64), rel string, size int64) {
+	if fn != nil {
+		fn(filepath.ToSlash(rel), size)
+	}
+}
+
 // BackupDir는 원본 디렉터리 구조를 유지해 대상 경로로 복사하고 실패 파일을 누락 없이 기록한다.
 func BackupDir(req DirSyncRequest) (core.ItemResult, error) {
 	res := newEmptyItemResult(req.ItemID, req.Code)
@@ -123,9 +147,10 @@ func BackupDir(req DirSyncRequest) (core.ItemResult, error) {
 			res.Failed++
 			res.FailedPaths = append(res.FailedPaths, path)
 		},
-		visit: func(src, rel string, _ fs.FileInfo) error {
+		visit: func(src, rel string, info fs.FileInfo) error {
 			dst := filepath.Join(req.DestDir, rel)
 			rec, copyErr := CopyFileWithRetry(src, dst, defaultCopyRetries)
+			notifyProgress(req.OnProgress, rel, info.Size())
 			if copyErr != nil {
 				res.Failed++
 				res.FailedPaths = append(res.FailedPaths, src)
@@ -152,9 +177,10 @@ func RestoreDir(req DirSyncRequest) (core.ItemResult, error) {
 			res.Failed++
 			res.FailedPaths = append(res.FailedPaths, path)
 		},
-		visit: func(src, rel string, _ fs.FileInfo) error {
+		visit: func(src, rel string, info fs.FileInfo) error {
 			dst := filepath.Join(req.DestDir, rel)
 			action, copyErr := BackupAndCopyFile(src, dst, req.SkipIfSame, req.Now)
+			notifyProgress(req.OnProgress, rel, info.Size())
 			if copyErr != nil {
 				res.Failed++
 				res.FailedPaths = append(res.FailedPaths, dst)

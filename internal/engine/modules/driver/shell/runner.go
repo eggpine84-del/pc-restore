@@ -33,11 +33,12 @@ func newDriverResult() basecore.ItemResult {
 	}
 }
 
-func runSingleStep(ctx context.Context, cmd core.DriverArgs, execFn CommandExec) (baseshell.CommandResult, error) {
+func runSingleStep(ctx context.Context, cmd core.DriverArgs, stepLabel string, progress *baseshell.ItemProgress, execFn CommandExec) (baseshell.CommandResult, error) {
 	return execFn(ctx, baseshell.CommandRequest{
 		Name:    cmd.Name,
 		Args:    cmd.Args,
 		Timeout: driverCmdTimeout,
+		OnTick:  progress.TickFunc(stepLabel),
 	})
 }
 
@@ -63,10 +64,18 @@ type driverPipelineReq struct {
 	pbmCmd    core.DriverArgs
 	pnpCmd    core.DriverArgs
 	isRestore bool
+	progress  *baseshell.ItemProgress
 }
 
-func runPnpStep(ctx context.Context, req driverPipelineReq, execFn CommandExec) (int, bool, string) {
-	pnpRes, pnpErr := runSingleStep(ctx, req.pnpCmd, execFn)
+func driverStepLabels(isRestore bool) (string, string) {
+	if isRestore {
+		return "PrintBrm 프린터 복원 (1/2)", "pnputil 드라이버 설치 (2/2)"
+	}
+	return "PrintBrm 프린터 백업 (1/2)", "pnputil 드라이버 추출 (2/2)"
+}
+
+func runPnpStep(ctx context.Context, req driverPipelineReq, pnpLabel string, execFn CommandExec) (int, bool, string) {
+	pnpRes, pnpErr := runSingleStep(ctx, req.pnpCmd, pnpLabel, req.progress, execFn)
 	if req.isRestore {
 		if pnpErr != nil || !core.IsPnpRestoreSuccessCode(pnpRes.ExitCode) {
 			return 0, false, fmt.Sprintf("[실패] pnputil exit=%d err=%v stderr=%s", pnpRes.ExitCode, pnpErr, strings.TrimSpace(pnpRes.Stderr))
@@ -88,10 +97,11 @@ func runDriverPipeline(ctx context.Context, req driverPipelineReq, execFn Comman
 	if err := os.MkdirAll(req.plan.DriversDir, dirPerm); err != nil {
 		return newDriverResult(), fmt.Errorf("드라이버 폴더 생성 실패(%s): %w", req.plan.DriversDir, err)
 	}
+	pbmLabel, pnpLabel := driverStepLabels(req.isRestore)
 	res := newDriverResult()
 	var logs []string
 
-	pbmRes, pbmErr := runSingleStep(ctx, req.pbmCmd, execFn)
+	pbmRes, pbmErr := runSingleStep(ctx, req.pbmCmd, pbmLabel, req.progress, execFn)
 	if pbmErr != nil || pbmRes.ExitCode != 0 {
 		res.Failed++
 		res.FailedPaths = append(res.FailedPaths, req.pbmCmd.Name)
@@ -101,7 +111,7 @@ func runDriverPipeline(ctx context.Context, req driverPipelineReq, execFn Comman
 		logs = append(logs, "[성공] PrintBrm 완료")
 	}
 
-	infCount, ok, pnpLog := runPnpStep(ctx, req, execFn)
+	infCount, ok, pnpLog := runPnpStep(ctx, req, pnpLabel, execFn)
 	if !ok {
 		res.Failed++
 		res.FailedPaths = append(res.FailedPaths, req.pnpCmd.Name)
@@ -145,12 +155,34 @@ func RestoreWithExec(ctx context.Context, plan core.DriverPlan, execFn CommandEx
 	}, execFn)
 }
 
+// BackupWithProgress는 진행률 추적기와 함께 4번 프린터·드라이버 백업을 수행한다.
+func BackupWithProgress(ctx context.Context, plan core.DriverPlan, progress *baseshell.ItemProgress) (basecore.ItemResult, error) {
+	return runDriverPipeline(ctx, driverPipelineReq{
+		plan:      plan,
+		pbmCmd:    core.BuildPrintBrmBackupArgs(plan),
+		pnpCmd:    core.BuildPnpExportArgs(plan),
+		isRestore: false,
+		progress:  progress,
+	}, baseshell.RunCommand)
+}
+
+// RestoreWithProgress는 진행률 추적기와 함께 4번 프린터·드라이버 복원을 수행한다.
+func RestoreWithProgress(ctx context.Context, plan core.DriverPlan, progress *baseshell.ItemProgress) (basecore.ItemResult, error) {
+	return runDriverPipeline(ctx, driverPipelineReq{
+		plan:      plan,
+		pbmCmd:    core.BuildPrintBrmRestoreArgs(plan),
+		pnpCmd:    core.BuildPnpImportArgs(plan),
+		isRestore: true,
+		progress:  progress,
+	}, baseshell.RunCommand)
+}
+
 // Backup은 시스템 기본 실행기로 4번 프린터·드라이버 백업을 수행한다.
 func Backup(ctx context.Context, plan core.DriverPlan) (basecore.ItemResult, error) {
-	return BackupWithExec(ctx, plan, baseshell.RunCommand)
+	return BackupWithProgress(ctx, plan, nil)
 }
 
 // Restore는 시스템 기본 실행기로 4번 프린터·드라이버 복원을 수행한다.
 func Restore(ctx context.Context, plan core.DriverPlan) (basecore.ItemResult, error) {
-	return RestoreWithExec(ctx, plan, baseshell.RunCommand)
+	return RestoreWithProgress(ctx, plan, nil)
 }

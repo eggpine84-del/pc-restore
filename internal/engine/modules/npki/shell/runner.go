@@ -21,14 +21,26 @@ func EstimateSize(plan core.NPKIPlan) (int64, error) {
 	return baseshell.CalcDirSize(plan.SourceDir, excludeBackupMarker)
 }
 
-// Backup은 공동인증서(NPKI) 폴더를 평문 구조 그대로 백업하고 SHA-256 해시를 기록한다.
-func Backup(plan core.NPKIPlan) (basecore.ItemResult, error) {
+func setNPKIProgressTotals(dir string, progress *baseshell.ItemProgress) {
+	if progress == nil {
+		return
+	}
+	stats, statsErr := baseshell.CountDirStats(dir, excludeBackupMarker)
+	if statsErr == nil {
+		progress.SetTotals(stats)
+	}
+}
+
+// BackupWithProgress는 진행률 추적기와 함께 공동인증서(NPKI) 폴더를 백업한다.
+func BackupWithProgress(plan core.NPKIPlan, progress *baseshell.ItemProgress) (basecore.ItemResult, error) {
+	setNPKIProgressTotals(plan.SourceDir, progress)
 	part, err := baseshell.BackupDir(baseshell.DirSyncRequest{
-		ItemID:    core.NPKIItemID,
-		Code:      core.NPKICode,
-		SourceDir: plan.SourceDir,
-		DestDir:   plan.BackupDir,
-		Exclude:   excludeBackupMarker,
+		ItemID:     core.NPKIItemID,
+		Code:       core.NPKICode,
+		SourceDir:  plan.SourceDir,
+		DestDir:    plan.BackupDir,
+		Exclude:    excludeBackupMarker,
+		OnProgress: progress.FileCallback(),
 	})
 	if err != nil {
 		return part, err
@@ -41,6 +53,11 @@ func Backup(plan core.NPKIPlan) (basecore.ItemResult, error) {
 	}
 	basecore.MergeItemResult(&total, part, core.NPKIFolderName)
 	return total, nil
+}
+
+// Backup은 공동인증서(NPKI) 폴더를 평문 구조 그대로 백업하고 SHA-256 해시를 기록한다.
+func Backup(plan core.NPKIPlan) (basecore.ItemResult, error) {
+	return BackupWithProgress(plan, nil)
 }
 
 func backupExistingNPKIDir(sourceDir string, now time.Time) (string, error) {
@@ -61,8 +78,8 @@ func backupExistingNPKIDir(sourceDir string, now time.Time) (string, error) {
 	return bakDir, nil
 }
 
-// Restore는 기존 NPKI 폴더 전체를 상위 경로에 .bak_YYYYMMDD_HHMMSS로 1회 대피한 뒤 복원한다.
-func Restore(plan core.NPKIPlan, now time.Time) (basecore.ItemResult, error) {
+// RestoreWithProgress는 진행률 추적기와 함께 공동인증서(NPKI) 폴더를 복원한다.
+func RestoreWithProgress(plan core.NPKIPlan, now time.Time, progress *baseshell.ItemProgress) (basecore.ItemResult, error) {
 	bakInfo, err := os.Stat(plan.BackupDir)
 	if os.IsNotExist(err) || (err == nil && !bakInfo.IsDir()) {
 		return basecore.ItemResult{ItemID: core.NPKIItemID, Code: core.NPKICode, FailedPaths: []string{}, Files: []basecore.FileRecord{}}, nil
@@ -74,12 +91,14 @@ func Restore(plan core.NPKIPlan, now time.Time) (basecore.ItemResult, error) {
 	if err != nil {
 		return basecore.ItemResult{}, err
 	}
+	setNPKIProgressTotals(plan.BackupDir, progress)
 	res, err := baseshell.BackupDir(baseshell.DirSyncRequest{
-		ItemID:    core.NPKIItemID,
-		Code:      core.NPKICode,
-		SourceDir: plan.BackupDir,
-		DestDir:   plan.SourceDir,
-		Exclude:   excludeBackupMarker,
+		ItemID:     core.NPKIItemID,
+		Code:       core.NPKICode,
+		SourceDir:  plan.BackupDir,
+		DestDir:    plan.SourceDir,
+		Exclude:    excludeBackupMarker,
+		OnProgress: progress.FileCallback(),
 	})
 	if (err != nil || res.Failed > 0) && bakDir != "" {
 		if rbErr := os.RemoveAll(plan.SourceDir); rbErr != nil {
@@ -90,4 +109,9 @@ func Restore(plan core.NPKIPlan, now time.Time) (basecore.ItemResult, error) {
 		}
 	}
 	return res, err
+}
+
+// Restore는 기존 NPKI 폴더 전체를 상위 경로에 .bak_YYYYMMDD_HHMMSS로 1회 대피한 뒤 복원한다.
+func Restore(plan core.NPKIPlan, now time.Time) (basecore.ItemResult, error) {
+	return RestoreWithProgress(plan, now, nil)
 }

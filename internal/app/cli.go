@@ -41,6 +41,7 @@ type ExecItemRequest struct {
 	BackupRoot string
 	Folders    basecore.KnownFolderPaths
 	Now        time.Time
+	Progress   *baseshell.ItemProgress
 }
 
 // AppDeps는 대화형 CLI 조율 계층에 주입되는 외부 의존성 묶음이다.
@@ -203,15 +204,23 @@ func runSelectedItems(ctx context.Context, deps AppDeps, mode, bakRoot string, i
 	if err != nil {
 		return nil, err
 	}
+	renderer := baseshell.NewProgressRenderer(deps.Out)
 	results := make([]basecore.ItemResult, 0, len(ids))
-	for _, id := range ids {
+	for i, id := range ids {
+		progress := baseshell.NewItemProgress(renderer, basecore.ProgressScope{
+			Index: i + 1,
+			Total: len(ids),
+			Label: basecore.ItemNameByID(id),
+		})
 		res, execErr := deps.ExecuteItem(ctx, ExecItemRequest{
 			ItemID:     id,
 			Mode:       mode,
 			BackupRoot: bakRoot,
 			Folders:    folders,
 			Now:        deps.Now(),
+			Progress:   progress,
 		})
+		progress.Finish()
 		if execErr != nil {
 			res = basecore.ItemResult{ItemID: id, Code: fmt.Sprintf("item_%d", id), Failed: 1, FailedPaths: []string{execErr.Error()}, Files: []basecore.FileRecord{}}
 		}
@@ -219,17 +228,6 @@ func runSelectedItems(ctx context.Context, deps AppDeps, mode, bakRoot string, i
 		results = append(results, res)
 	}
 	return results, nil
-}
-
-func checkAdminNotice(deps AppDeps) error {
-	isAdmin, err := deps.IsAdmin()
-	if err != nil {
-		return err
-	}
-	if !isAdmin {
-		fmt.Fprintf(deps.Out, "경고: 관리자 권한이 아닙니다. %s번 항목은 관리자 권한 실행이 필요합니다.\n", adminItemIDList())
-	}
-	return nil
 }
 
 func finalizeRun(deps AppDeps, mode, bakRoot string, now time.Time, results []basecore.ItemResult) error {

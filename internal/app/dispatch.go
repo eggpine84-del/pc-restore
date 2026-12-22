@@ -25,11 +25,12 @@ import (
 )
 
 func execPersonal(req ExecItemRequest) (basecore.ItemResult, error) {
+	defer req.Progress.Finish()
 	plan := personalcore.BuildPersonalPlan(req.Folders, "")
 	if req.Mode == basecore.ModeRestore {
-		return personalshell.Restore(plan, req.BackupRoot, req.Now)
+		return personalshell.RestoreWithProgress(plan, req.BackupRoot, req.Now, req.Progress)
 	}
-	return personalshell.Backup(plan, req.BackupRoot)
+	return personalshell.BackupWithProgress(plan, req.BackupRoot, req.Progress)
 }
 
 func resolveWinDir() string {
@@ -41,18 +42,20 @@ func resolveWinDir() string {
 }
 
 func execNPKI(req ExecItemRequest, out io.Writer) (basecore.ItemResult, error) {
+	defer req.Progress.Finish()
 	plan, err := npkicore.BuildNPKIPlan(req.Folders.LocalAppDataLow, req.BackupRoot)
 	if err != nil {
 		return basecore.ItemResult{}, err
 	}
 	if req.Mode == basecore.ModeRestore {
-		return npkishell.Restore(plan, req.Now)
+		return npkishell.RestoreWithProgress(plan, req.Now, req.Progress)
 	}
 	fmt.Fprintln(out, plan.Warning)
-	return npkishell.Backup(plan)
+	return npkishell.BackupWithProgress(plan, req.Progress)
 }
 
 func execBrowser(ctx context.Context, req ExecItemRequest, out io.Writer) (basecore.ItemResult, error) {
+	defer req.Progress.Finish()
 	plan, err := browsercore.BuildBrowserPlan(req.Folders.LocalAppData, req.BackupRoot)
 	if err != nil {
 		return basecore.ItemResult{}, err
@@ -62,54 +65,69 @@ func execBrowser(ctx context.Context, req ExecItemRequest, out io.Writer) (basec
 		fmt.Fprintf(out, "경고: 실행 중인 브라우저 감지(%s). 북마크 손상 방지를 위해 종료 후 실행을 권장합니다.\n", strings.Join(running, ", "))
 	}
 	if req.Mode == basecore.ModeRestore {
-		return browsershell.Restore(plan, req.Now)
+		return browsershell.RestoreWithProgress(plan, req.Now, req.Progress)
 	}
-	return browsershell.Backup(plan)
+	return browsershell.BackupWithProgress(plan, req.Progress)
 }
 
 func execDriver(ctx context.Context, req ExecItemRequest) (basecore.ItemResult, error) {
+	defer req.Progress.Finish()
 	plan, err := drivercore.BuildDriverPlan(resolveWinDir(), req.BackupRoot)
 	if err != nil {
 		return basecore.ItemResult{}, err
 	}
 	if req.Mode == basecore.ModeRestore {
-		return drivershell.Restore(ctx, plan)
+		return drivershell.RestoreWithProgress(ctx, plan, req.Progress)
 	}
-	return drivershell.Backup(ctx, plan)
+	return drivershell.BackupWithProgress(ctx, plan, req.Progress)
 }
 
 func execApps(ctx context.Context, req ExecItemRequest) (basecore.ItemResult, error) {
+	defer req.Progress.Finish()
 	plan, err := appscore.BuildAppsPlan(req.BackupRoot)
 	if err != nil {
 		return basecore.ItemResult{}, err
 	}
 	if req.Mode == basecore.ModeRestore {
-		return appsshell.Restore(ctx, plan)
+		return appsshell.RestoreWithProgress(ctx, plan, req.Progress)
 	}
-	return appsshell.Backup(ctx, plan)
+	return appsshell.BackupWithProgress(ctx, plan, req.Progress)
 }
 
 func execWifi(ctx context.Context, req ExecItemRequest, out io.Writer) (basecore.ItemResult, error) {
+	defer req.Progress.Finish()
 	plan, err := wificore.BuildWifiPlan(req.BackupRoot)
 	if err != nil {
 		return basecore.ItemResult{}, err
 	}
 	if req.Mode == basecore.ModeRestore {
-		return wifishell.Restore(ctx, plan)
+		return wifishell.RestoreWithProgress(ctx, plan, req.Progress)
 	}
 	fmt.Fprintln(out, plan.Warning)
-	return wifishell.Backup(ctx, plan)
+	return wifishell.BackupWithProgress(ctx, plan, req.Progress)
 }
 
 func execMisc(req ExecItemRequest) (basecore.ItemResult, error) {
+	defer req.Progress.Finish()
 	plan, err := misccore.BuildMiscPlan(req.Folders, req.BackupRoot)
 	if err != nil {
 		return basecore.ItemResult{}, err
 	}
 	if req.Mode == basecore.ModeRestore {
-		return miscshell.Restore(plan, req.Now)
+		return miscshell.RestoreWithProgress(plan, req.Now, req.Progress)
 	}
-	return miscshell.Backup(plan)
+	return miscshell.BackupWithProgress(plan, req.Progress)
+}
+
+func checkAdminNotice(deps AppDeps) error {
+	isAdmin, err := deps.IsAdmin()
+	if err != nil {
+		return err
+	}
+	if !isAdmin {
+		fmt.Fprintf(deps.Out, "경고: 관리자 권한이 아닙니다. %s번 항목은 관리자 권한 실행이 필요합니다.\n", adminItemIDList())
+	}
+	return nil
 }
 
 // DefaultExecuteItemWithWriter는 1~7번 항목 ID를 대응 모듈로 디스패치하고 경고를 출력한다.

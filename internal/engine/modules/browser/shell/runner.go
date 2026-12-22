@@ -169,37 +169,9 @@ func collectPasswordCSVs(csvDir string, res *basecore.ItemResult) {
 	}
 }
 
-func backupSingleBrowser(spec core.BrowserSpec, backupDir string, res *basecore.ItemResult) error {
-	files, err := FindBookmarkFiles(spec.UserDataDir)
-	if err != nil {
-		return err
-	}
-	for _, src := range files {
-		profile := filepath.Base(filepath.Dir(src))
-		rel := filepath.Join(spec.ID, profile, core.BookmarksFileName)
-		rec, copyErr := baseshell.CopyFileWithRetry(src, filepath.Join(backupDir, rel), copyRetryCount)
-		if copyErr != nil {
-			res.Failed++
-			res.FailedPaths = append(res.FailedPaths, src)
-			continue
-		}
-		rec.RelPath = filepath.ToSlash(rel)
-		res.Copied++
-		res.Files = append(res.Files, rec)
-	}
-	return nil
-}
-
 // Backup은 3대 브라우저 프로필의 Bookmarks 파일과 저장된 비밀번호 CSV 목록을 백업·검증한다.
 func Backup(plan core.BrowserPlan) (basecore.ItemResult, error) {
-	res := newBrowserResult()
-	for _, spec := range plan.Specs {
-		if err := backupSingleBrowser(spec, plan.BackupDir, &res); err != nil {
-			return res, err
-		}
-	}
-	collectPasswordCSVs(plan.PasswordBackupDir, &res)
-	return res, nil
+	return BackupWithProgress(plan, nil)
 }
 
 func restoreProfileBookmark(src, dst string, now time.Time, res *basecore.ItemResult) {
@@ -221,33 +193,7 @@ func restoreProfileBookmark(src, dst string, now time.Time, res *basecore.ItemRe
 	res.Copied++
 }
 
-func restoreSingleBrowser(spec core.BrowserSpec, backupDir string, now time.Time, res *basecore.ItemResult) error {
-	srcBrowserDir := filepath.Join(backupDir, spec.ID)
-	entries, err := os.ReadDir(srcBrowserDir)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("백업 브라우저 폴더 조회 실패(%s): %w", srcBrowserDir, err)
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		src := filepath.Join(srcBrowserDir, entry.Name(), core.BookmarksFileName)
-		dst := filepath.Join(spec.UserDataDir, entry.Name(), core.BookmarksFileName)
-		restoreProfileBookmark(src, dst, now, res)
-	}
-	return nil
-}
-
 // Restore는 백업된 Bookmarks 파일을 기존 파일 .bak 대피 후 각 브라우저 프로필로 복원한다.
 func Restore(plan core.BrowserPlan, now time.Time) (basecore.ItemResult, error) {
-	res := newBrowserResult()
-	for _, spec := range plan.Specs {
-		if err := restoreSingleBrowser(spec, plan.BackupDir, now, &res); err != nil {
-			return res, err
-		}
-	}
-	return res, nil
+	return RestoreWithProgress(plan, now, nil)
 }

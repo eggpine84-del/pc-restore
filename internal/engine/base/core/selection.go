@@ -55,6 +55,16 @@ func Catalog() []ItemMeta {
 	}
 }
 
+// ItemNameByID는 항목 ID에 대응하는 표시 이름을 반환하며 미등록 ID는 "항목 N"을 반환한다.
+func ItemNameByID(id int) string {
+	for _, meta := range Catalog() {
+		if meta.ID == id {
+			return meta.Name
+		}
+	}
+	return fmt.Sprintf("항목 %d", id)
+}
+
 func allItemIDs() []int {
 	ids := make([]int, 0, MaxItemID-MinItemID+1)
 	for id := MinItemID; id <= MaxItemID; id++ {

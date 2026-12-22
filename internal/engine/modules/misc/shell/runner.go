@@ -65,16 +65,37 @@ func EstimateSize(plan core.MiscPlan) (int64, error) {
 	return total, nil
 }
 
-// Backup은 추가 글꼴·스티커 메모 DB·게임 세이브를 백업 폴더로 복사한다.
-func Backup(plan core.MiscPlan) (basecore.ItemResult, error) {
+func countMiscStats(plan core.MiscPlan, isRestore bool) basecore.DirStats {
+	var total basecore.DirStats
+	for _, tgt := range buildTargets(plan) {
+		dir := tgt.sourceDir
+		if isRestore {
+			dir = tgt.backupDir
+		}
+		part, err := baseshell.CountDirStats(dir, tgt.exclude)
+		if err != nil {
+			continue
+		}
+		total.FileCount += part.FileCount
+		total.TotalBytes += part.TotalBytes
+	}
+	return total
+}
+
+// BackupWithProgress는 진행률 추적기와 함께 7번 항목을 백업한다.
+func BackupWithProgress(plan core.MiscPlan, progress *baseshell.ItemProgress) (basecore.ItemResult, error) {
+	if progress != nil {
+		progress.SetTotals(countMiscStats(plan, false))
+	}
 	total := newMiscResult()
 	for _, tgt := range buildTargets(plan) {
 		part, err := baseshell.BackupDir(baseshell.DirSyncRequest{
-			ItemID:    core.MiscItemID,
-			Code:      core.MiscCode,
-			SourceDir: tgt.sourceDir,
-			DestDir:   tgt.backupDir,
-			Exclude:   tgt.exclude,
+			ItemID:     core.MiscItemID,
+			Code:       core.MiscCode,
+			SourceDir:  tgt.sourceDir,
+			DestDir:    tgt.backupDir,
+			Exclude:    tgt.exclude,
+			OnProgress: progress.FileCallback(),
 		})
 		if err != nil {
 			return total, err
@@ -82,6 +103,11 @@ func Backup(plan core.MiscPlan) (basecore.ItemResult, error) {
 		basecore.MergeItemResult(&total, part, tgt.label)
 	}
 	return total, nil
+}
+
+// Backup은 추가 글꼴·스티커 메모 DB·게임 세이브를 백업 폴더로 복사한다.
+func Backup(plan core.MiscPlan) (basecore.ItemResult, error) {
+	return BackupWithProgress(plan, nil)
 }
 
 func backupExistingStickyFiles(stickyDir string, now time.Time) error {
@@ -103,14 +129,16 @@ func backupExistingStickyFiles(stickyDir string, now time.Time) error {
 	return nil
 }
 
-// RestoreWithFontReg는 스티커 메모 3종 일괄 대피 및 선택적 사용자 폰트 레지스트리 등록을 포함해 복원한다.
-func RestoreWithFontReg(plan core.MiscPlan, now time.Time, registerFonts bool) (basecore.ItemResult, error) {
+func restoreMiscWithProgress(plan core.MiscPlan, now time.Time, registerFonts bool, progress *baseshell.ItemProgress) (basecore.ItemResult, error) {
 	total := newMiscResult()
 	stickyBakDir := filepath.Join(plan.BackupDir, core.StickySubDir)
 	if info, err := os.Stat(stickyBakDir); err == nil && info.IsDir() {
 		if bErr := backupExistingStickyFiles(plan.StickyDir, now); bErr != nil {
 			return total, bErr
 		}
+	}
+	if progress != nil {
+		progress.SetTotals(countMiscStats(plan, true))
 	}
 	for _, tgt := range buildTargets(plan) {
 		part, err := baseshell.RestoreDir(baseshell.DirSyncRequest{
@@ -121,6 +149,7 @@ func RestoreWithFontReg(plan core.MiscPlan, now time.Time, registerFonts bool) (
 			SkipIfSame: tgt.skipIfSame,
 			Now:        now,
 			Exclude:    tgt.exclude,
+			OnProgress: progress.FileCallback(),
 		})
 		if err != nil {
 			return total, err
@@ -133,7 +162,17 @@ func RestoreWithFontReg(plan core.MiscPlan, now time.Time, registerFonts bool) (
 	return total, nil
 }
 
+// RestoreWithFontReg는 스티커 메모 3종 일괄 대피 및 선택적 사용자 폰트 레지스트리 등록을 포함해 복원한다.
+func RestoreWithFontReg(plan core.MiscPlan, now time.Time, registerFonts bool) (basecore.ItemResult, error) {
+	return restoreMiscWithProgress(plan, now, registerFonts, nil)
+}
+
+// RestoreWithProgress는 진행률 추적기와 함께 사용자 폰트 등록을 포함해 7번 항목을 복원한다.
+func RestoreWithProgress(plan core.MiscPlan, now time.Time, progress *baseshell.ItemProgress) (basecore.ItemResult, error) {
+	return restoreMiscWithProgress(plan, now, true, progress)
+}
+
 // Restore는 사용자 폰트 레지스트리 등록을 포함해 7번 항목을 복원한다.
 func Restore(plan core.MiscPlan, now time.Time) (basecore.ItemResult, error) {
-	return RestoreWithFontReg(plan, now, true)
+	return restoreMiscWithProgress(plan, now, true, nil)
 }

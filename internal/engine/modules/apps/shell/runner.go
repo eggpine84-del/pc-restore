@@ -112,8 +112,7 @@ func appendFileRecord(res *basecore.ItemResult, fullPath string) {
 	})
 }
 
-// BackupWithExec는 winget export 실행과 미지원 앱 텍스트 리포트 생성을 수행한다.
-func BackupWithExec(ctx context.Context, plan core.AppsPlan, execFn CommandExec, listFn ListAppsFunc) (basecore.ItemResult, error) {
+func backupWithExecProgress(ctx context.Context, plan core.AppsPlan, execFn CommandExec, listFn ListAppsFunc, progress *baseshell.ItemProgress) (basecore.ItemResult, error) {
 	if err := os.MkdirAll(plan.BackupDir, dirPerm); err != nil {
 		return newAppsResult(), fmt.Errorf("프로그램 백업 폴더 생성 실패(%s): %w", plan.BackupDir, err)
 	}
@@ -122,6 +121,7 @@ func BackupWithExec(ctx context.Context, plan core.AppsPlan, execFn CommandExec,
 		Name:    core.WingetExe,
 		Args:    []string{"export", "-o", plan.WingetFile, "--include-versions", "--accept-source-agreements"},
 		Timeout: wingetTimeout,
+		OnTick:  progress.TickFunc("winget 목록 내보내기"),
 	})
 	var wingetRaw string
 	if cmdErr != nil || cmdRes.ExitCode != 0 {
@@ -134,6 +134,7 @@ func BackupWithExec(ctx context.Context, plan core.AppsPlan, execFn CommandExec,
 		}
 		appendFileRecord(&res, plan.WingetFile)
 	}
+	progress.UpdateStep("미지원 앱 리포트 생성", 0)
 	installed, listErr := listFn()
 	if listErr != nil {
 		return res, listErr
@@ -146,13 +147,18 @@ func BackupWithExec(ctx context.Context, plan core.AppsPlan, execFn CommandExec,
 	return res, nil
 }
 
-// RestoreWithExec는 winget-packages.json으로 프로그램을 일괄 무인 설치한다.
-func RestoreWithExec(ctx context.Context, plan core.AppsPlan, execFn CommandExec) (basecore.ItemResult, error) {
+// BackupWithExec는 winget export 실행과 미지원 앱 텍스트 리포트 생성을 수행한다.
+func BackupWithExec(ctx context.Context, plan core.AppsPlan, execFn CommandExec, listFn ListAppsFunc) (basecore.ItemResult, error) {
+	return backupWithExecProgress(ctx, plan, execFn, listFn, nil)
+}
+
+func restoreWithExecProgress(ctx context.Context, plan core.AppsPlan, execFn CommandExec, progress *baseshell.ItemProgress) (basecore.ItemResult, error) {
 	res := newAppsResult()
 	cmdRes, cmdErr := execFn(ctx, baseshell.CommandRequest{
 		Name:    core.WingetExe,
 		Args:    []string{"import", "-i", plan.WingetFile, "--accept-package-agreements", "--accept-source-agreements"},
 		Timeout: wingetTimeout,
+		OnTick:  progress.TickFunc("winget 프로그램 일괄 설치"),
 	})
 	if cmdErr != nil || cmdRes.ExitCode != 0 {
 		res.Failed++
@@ -163,12 +169,27 @@ func RestoreWithExec(ctx context.Context, plan core.AppsPlan, execFn CommandExec
 	return res, nil
 }
 
+// RestoreWithExec는 winget-packages.json으로 프로그램을 일괄 무인 설치한다.
+func RestoreWithExec(ctx context.Context, plan core.AppsPlan, execFn CommandExec) (basecore.ItemResult, error) {
+	return restoreWithExecProgress(ctx, plan, execFn, nil)
+}
+
+// BackupWithProgress는 진행률 추적기와 함께 5번 프로그램 백업을 수행한다.
+func BackupWithProgress(ctx context.Context, plan core.AppsPlan, progress *baseshell.ItemProgress) (basecore.ItemResult, error) {
+	return backupWithExecProgress(ctx, plan, baseshell.RunCommand, ListInstalledApps, progress)
+}
+
+// RestoreWithProgress는 진행률 추적기와 함께 5번 프로그램 일괄 복원을 수행한다.
+func RestoreWithProgress(ctx context.Context, plan core.AppsPlan, progress *baseshell.ItemProgress) (basecore.ItemResult, error) {
+	return restoreWithExecProgress(ctx, plan, baseshell.RunCommand, progress)
+}
+
 // Backup은 시스템 기본 winget과 레지스트리 조회기로 5번 프로그램 백업을 수행한다.
 func Backup(ctx context.Context, plan core.AppsPlan) (basecore.ItemResult, error) {
-	return BackupWithExec(ctx, plan, baseshell.RunCommand, ListInstalledApps)
+	return BackupWithProgress(ctx, plan, nil)
 }
 
 // Restore는 시스템 기본 winget으로 5번 프로그램 일괄 복원을 수행한다.
 func Restore(ctx context.Context, plan core.AppsPlan) (basecore.ItemResult, error) {
-	return RestoreWithExec(ctx, plan, baseshell.RunCommand)
+	return RestoreWithProgress(ctx, plan, nil)
 }
