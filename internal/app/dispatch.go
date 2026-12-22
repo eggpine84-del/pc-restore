@@ -1,10 +1,12 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	basecore "pc_restore/internal/engine/base/core"
@@ -128,6 +130,73 @@ func checkAdminNotice(deps AppDeps) error {
 		fmt.Fprintf(deps.Out, "경고: 관리자 권한이 아닙니다. %s번 항목은 관리자 권한 실행이 필요합니다.\n", adminItemIDList())
 	}
 	return nil
+}
+
+const modeRecovery = "recovery"
+
+func openRecoveryWithDeps(ctx context.Context, deps AppDeps) error {
+	if deps.OpenRecovery == nil {
+		return fmt.Errorf("Windows 복구 설정 실행기가 연결되지 않았습니다")
+	}
+	if err := deps.OpenRecovery(ctx); err != nil {
+		return err
+	}
+	fmt.Fprintln(deps.Out, "Windows 초기화(복구) 설정 화면을 열었습니다.")
+	return nil
+}
+
+func handleRecoveryMode(ctx context.Context, reader *bufio.Reader, deps AppDeps) error {
+	ans, err := readLine(reader, deps.Out, "백업을 먼저 완료하셨습니까? Windows 초기화(복구) 설정 화면을 여시겠습니까? (Y/N): ")
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(ans, "Y") {
+		return ErrCancelled
+	}
+	return openRecoveryWithDeps(ctx, deps)
+}
+
+func promptPostBackupRecovery(ctx context.Context, reader *bufio.Reader, deps AppDeps, drive basecore.DriveInfo, results []basecore.ItemResult) error {
+	totalFailed := 0
+	for _, r := range results {
+		totalFailed += r.Failed
+	}
+	if !basecore.CanOfferRecoveryAfterBackup(drive, totalFailed) {
+		return nil
+	}
+	ans, err := readLine(reader, deps.Out, "Windows 초기화(복구) 설정 화면을 바로 여시겠습니까? (Y/N): ")
+	if err != nil || !strings.EqualFold(ans, "Y") {
+		return nil
+	}
+	return openRecoveryWithDeps(ctx, deps)
+}
+
+func selectBackupDrive(reader *bufio.Reader, deps AppDeps) (basecore.DriveInfo, error) {
+	drives, err := deps.ListDrives()
+	if err != nil {
+		return basecore.DriveInfo{}, err
+	}
+	if len(drives) == 0 {
+		return basecore.DriveInfo{}, ErrNoAvailableDrive
+	}
+	fmt.Fprintln(deps.Out, "=== 백업 저장 드라이브 목록 ===")
+	for i, d := range drives {
+		tag := ""
+		if d.IsSystem {
+			tag = " [주의: 시스템 드라이브]"
+		}
+		freeGB := float64(d.FreeBytes) / float64(bytesPerGB)
+		fmt.Fprintf(deps.Out, "[%d] %s (%s) 여유 %.1f GB%s\n", i+1, d.Letter, d.RootPath, freeGB, tag)
+	}
+	raw, err := readLine(reader, deps.Out, "드라이브 번호를 선택하십시오: ")
+	if err != nil {
+		return basecore.DriveInfo{}, err
+	}
+	idx, err := strconv.Atoi(raw)
+	if err != nil || idx < 1 || idx > len(drives) {
+		return basecore.DriveInfo{}, ErrInvalidTargetPath
+	}
+	return drives[idx-1], nil
 }
 
 // DefaultExecuteItemWithWriter는 1~7번 항목 ID를 대응 모듈로 디스패치하고 경고를 출력한다.

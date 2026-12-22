@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,8 +21,8 @@ const (
 )
 
 var (
-	// ErrInvalidMode는 모드 선택이 1 또는 2가 아닐 때 반환된다.
-	ErrInvalidMode = errors.New("올바른 모드를 선택해 주십시오 (1: 백업, 2: 복원)")
+	// ErrInvalidMode는 모드 선택이 1~3이 아닐 때 반환된다.
+	ErrInvalidMode = errors.New("올바른 모드를 선택해 주십시오 (1: 백업, 2: 복원, 3: 초기화 설정)")
 	// ErrInvalidTargetPath는 드라이브/폴더 선택이 유효하지 않을 때 반환된다.
 	ErrInvalidTargetPath = errors.New("올바른 대상 드라이브 또는 폴더 경로를 입력해 주십시오")
 	// ErrInsufficientSpace는 대상 드라이브 여유 공간이 부족할 때 반환된다.
@@ -55,6 +54,7 @@ type AppDeps struct {
 	HostName       func() (string, error)
 	EstimateBytes  func(folders basecore.KnownFolderPaths, itemIDs []int, backupRoot string) (int64, error)
 	ExecuteItem    func(ctx context.Context, req ExecItemRequest) (basecore.ItemResult, error)
+	OpenRecovery   func(ctx context.Context) error
 }
 
 // DefaultDeps는 실제 Windows 환경과 7개 모듈을 연결한 기본 의존성 세트를 반환한다.
@@ -67,10 +67,11 @@ func DefaultDeps(in io.Reader, out io.Writer) AppDeps {
 		ListDrives:     baseshell.ListDrives,
 		ResolveFolders: baseshell.ResolveKnownFolders,
 		HostName:       os.Hostname,
-		EstimateBytes: DefaultEstimateBytes,
+		EstimateBytes:  DefaultEstimateBytes,
 		ExecuteItem: func(ctx context.Context, req ExecItemRequest) (basecore.ItemResult, error) {
 			return DefaultExecuteItemWithWriter(ctx, req, out)
 		},
+		OpenRecovery: baseshell.OpenRecoverySettings,
 	}
 }
 
@@ -86,7 +87,8 @@ func readLine(reader *bufio.Reader, out io.Writer, prompt string) (string, error
 func selectMode(reader *bufio.Reader, out io.Writer) (string, error) {
 	fmt.Fprintln(out, "[1] 포맷 전 백업")
 	fmt.Fprintln(out, "[2] 포맷 후 복원")
-	raw, err := readLine(reader, out, "실행 모드를 선택하십시오 (1/2): ")
+	fmt.Fprintln(out, "[3] Windows 초기화(포맷) 설정 열기")
+	raw, err := readLine(reader, out, "실행 모드를 선택하십시오 (1/2/3): ")
 	if err != nil {
 		return "", err
 	}
@@ -95,37 +97,11 @@ func selectMode(reader *bufio.Reader, out io.Writer) (string, error) {
 		return basecore.ModeBackup, nil
 	case "2":
 		return basecore.ModeRestore, nil
+	case "3":
+		return modeRecovery, nil
 	default:
 		return "", ErrInvalidMode
 	}
-}
-
-func selectBackupDrive(reader *bufio.Reader, deps AppDeps) (basecore.DriveInfo, error) {
-	drives, err := deps.ListDrives()
-	if err != nil {
-		return basecore.DriveInfo{}, err
-	}
-	if len(drives) == 0 {
-		return basecore.DriveInfo{}, ErrNoAvailableDrive
-	}
-	fmt.Fprintln(deps.Out, "=== 백업 저장 드라이브 목록 ===")
-	for i, d := range drives {
-		tag := ""
-		if d.IsSystem {
-			tag = " [주의: 시스템 드라이브]"
-		}
-		freeGB := float64(d.FreeBytes) / float64(bytesPerGB)
-		fmt.Fprintf(deps.Out, "[%d] %s (%s) 여유 %.1f GB%s\n", i+1, d.Letter, d.RootPath, freeGB, tag)
-	}
-	raw, err := readLine(reader, deps.Out, "드라이브 번호를 선택하십시오: ")
-	if err != nil {
-		return basecore.DriveInfo{}, err
-	}
-	idx, err := strconv.Atoi(raw)
-	if err != nil || idx < 1 || idx > len(drives) {
-		return basecore.DriveInfo{}, ErrInvalidTargetPath
-	}
-	return drives[idx-1], nil
 }
 
 func selectItems(reader *bufio.Reader, out io.Writer) (basecore.SelectionPlan, error) {
@@ -263,6 +239,9 @@ func Run(ctx context.Context, deps AppDeps) error {
 	if err != nil {
 		return err
 	}
+	if mode == modeRecovery {
+		return handleRecoveryMode(ctx, reader, deps)
+	}
 	bakRoot, drive, err := resolveBackupRoot(reader, deps, mode, now)
 	if err != nil {
 		return err
@@ -288,5 +267,11 @@ func Run(ctx context.Context, deps AppDeps) error {
 	if err != nil {
 		return err
 	}
-	return finalizeRun(deps, mode, bakRoot, now, results)
+	if err := finalizeRun(deps, mode, bakRoot, now, results); err != nil {
+		return err
+	}
+	if mode == basecore.ModeBackup {
+		return promptPostBackupRecovery(ctx, reader, deps, drive, results)
+	}
+	return nil
 }

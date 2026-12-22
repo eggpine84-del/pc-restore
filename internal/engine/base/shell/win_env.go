@@ -1,8 +1,10 @@
 package shell
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 
 	"golang.org/x/sys/windows"
@@ -11,9 +13,11 @@ import (
 )
 
 const (
-	driveLetterCount = 26
-	driveLetterBase  = 'A'
-	driveRootSuffix  = `:\`
+	driveLetterCount    = 26
+	driveLetterBase     = 'A'
+	driveRootSuffix     = `:\`
+	recoveryExplorerExe = "explorer.exe"
+	recoverySettingsURI = "ms-settings:recovery"
 )
 
 func knownFolderPath(id *windows.KNOWNFOLDERID, label string) (string, error) {
@@ -115,4 +119,13 @@ func ListDrives() ([]core.DriveInfo, error) {
 func IsAdministrator() (bool, error) {
 	token := windows.GetCurrentProcessToken()
 	return token.IsElevated(), nil
+}
+
+// OpenRecoverySettings는 Windows 공식 복구(초기화) 설정 화면을 기본 Explorer 위임으로 연다.
+func OpenRecoverySettings(ctx context.Context) error {
+	cmd := exec.CommandContext(ctx, recoveryExplorerExe, recoverySettingsURI)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("Windows 복구 설정 화면 열기 실패: %w", err)
+	}
+	return nil
 }

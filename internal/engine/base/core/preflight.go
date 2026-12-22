@@ -74,3 +74,12 @@ func EvaluatePreflight(in PreflightInput) (PreflightReport, error) {
 		Message:         msg,
 	}, nil
 }
+
+// CanOfferRecoveryAfterBackup은 타 드라이브 백업이 실패 0건으로 끝났을 때만 초기화 화면 연계를 허용한다.
+func CanOfferRecoveryAfterBackup(drive DriveInfo, totalFailed int) bool {
+	letter := strings.ToUpper(strings.TrimSpace(drive.Letter))
+	if drive.IsSystem || strings.HasPrefix(letter, SystemDrivePrefix) {
+		return false
+	}
+	return totalFailed == zeroVal
+}
